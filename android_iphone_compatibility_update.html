@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="QRShield">
+<title>QRShield — QR Code Security Scanner (Demo)</title>
+<!-- ... existing code ... -->
+html,body{height:100%;height:100dvh;margin:0}
+body{background:var(--stage);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased;overflow:hidden;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+input,select{font:inherit;color:inherit}
+<!-- ... existing code ... -->
+@media (max-width:520px),(max-height:620px){
+  .stage{padding:0;gap:0;height:100dvh}
+  .stage::before{display:none}
+  .device{width:100%;height:100dvh;border-radius:0;box-shadow:none}
+  .statusbar{display:none}
+  .host{padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+}
+
+/* ---------- screens ---------- */
+.screen{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;animation:enter .32s cubic-bezier(.2,.8,.2,1)}
+.screen.back-anim{animation:enterBack .32s cubic-bezier(.2,.8,.2,1)}
+@keyframes enter{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
+@keyframes enterBack{from{opacity:0;transform:translateX(-24px)}to{opacity:1;transform:none}}
+.scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;padding:8px 20px calc(28px + env(safe-area-inset-bottom));scrollbar-width:none}
+.scroll::-webkit-scrollbar{display:none}
+.has-tabs .scroll{padding-bottom:calc(112px + env(safe-area-inset-bottom))}
+<!-- ... existing code ... -->
+/* tabbar */
+.tabbar{position:absolute;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));height:68px;border-radius:24px;background:rgba(16,27,64,.88);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);align-items:center;z-index:40;box-shadow:0 14px 40px rgba(0,0,0,.45)}
+<!-- ... existing code ... -->
+/* ---------- scanner ---------- */
+.scanner{flex:1;position:relative;background:#02040B;overflow:hidden;display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
+.scanner video,.scanner .fake-cam{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.scanner video.mirrored{transform:scaleX(-1)}
+<!-- ... existing code ... -->
+.sc-bottom{position:relative;z-index:3;display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:0 16px calc(20px + env(safe-area-inset-bottom))}
+<!-- ... existing code ... -->
+.dock{padding:12px 20px calc(20px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);background:var(--bg)}
+  <div class="scanner">
+    <div class="fake-cam" id="fakeCam"></div>
+    <video id="vid" playsinline webkit-playsinline autoplay muted hidden></video>
+    <div class="sc-top">
+<!-- ... existing code ... -->
+async function startCamera() {
+  stopCamera();
+  camCaps = null;
+  const st = $("#camState"), fs = $("#focusState"), torchBtn = $("#torchBtn"), vid = $("#vid");
+  if (vid) vid.classList.toggle("mirrored", camFacing === "user");
+  const setState = (cls, txt) => { if (!st) return; st.className = "camstate " + cls; st.querySelector("span").textContent = txt; };
+
+  // Camera access requires a secure HTTPS context (or localhost) in modern browsers including iPhone Safari.
+  const isSecureContextLike = window.isSecureContext || location.hostname === "localhost" || location.hostname === "127.0.0.1";
+  if (!isSecureContextLike) {
+    setState("off", "HTTPS required for camera");
+    camFallback("Live camera scanning requires a secure HTTPS page (or localhost). Host QRShield on GitHub Pages or Netlify for HTTPS camera access, or upload a QR image / try a sample.");
+    return;
+  }
+
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+    setState("off", "Camera not supported");
+    camFallback("This browser does not expose camera access. Open QRShield over HTTPS in Safari or Chrome, upload a QR image, or use a sample code.");
+    return;
+  }
+
+  try {
+    const attempts = [
+      { video: { facingMode: { exact: camFacing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+      { video: { facingMode: { ideal: camFacing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+      { video: true, audio: false }
+    ];
+
+    let acquiredStream = null;
+    let lastErr = null;
+    for (const c of attempts) {
+      try {
+        acquiredStream = await navigator.mediaDevices.getUserMedia(c);
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+          throw err;
+        }
+      }
+    }
+
+    if (!acquiredStream) throw lastErr || new Error("Unable to start camera stream");
+    stream = acquiredStream;
+
+    if (nav.screen !== "scanner" || scanLock) { stopCamera(); return; }
+    const v = $("#vid");
+    if (!v) { stopCamera(); return; }
+    v.srcObject = stream;
+    v.setAttribute("playsinline", "");
+    v.setAttribute("webkit-playsinline", "");
+    v.muted = true;
+    v.hidden = false;
+
+    if (v.readyState < 1) {
+      await new Promise(resolve => {
+        const onMeta = () => { v.removeEventListener("loadedmetadata", onMeta); resolve(); };
+        v.addEventListener("loadedmetadata", onMeta, { once: true });
+        setTimeout(resolve, 1200);
+      });
+    }
+    try { await v.play(); } catch (playErr) {}
+
+    $("#fakeCam")?.setAttribute("hidden", "");
+    setState("live", `Live (${camFacing === "environment" ? "Rear" : "Front"})`);
+
+    const tr = stream.getVideoTracks?.()[0];
+    if (tr && typeof tr.getCapabilities === "function") {
+      try { camCaps = tr.getCapabilities() || {}; } catch (e) { camCaps = null; }
+      const hasContinuousFocus = !!(camCaps && Array.isArray(camCaps.focusMode) && camCaps.focusMode.includes("continuous"));
+      if (S.settings.cam_autofocus && hasContinuousFocus && typeof tr.applyConstraints === "function") {
+        try { await tr.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (e) {}
+      }
+      if (fs) {
+        fs.hidden = false;
+        if (hasContinuousFocus) {
+          fs.querySelector("span").textContent = "Autofocus: Supported";
+        } else if (camCaps && Array.isArray(camCaps.focusMode) && camCaps.focusMode.length) {
+          fs.querySelector("span").textContent = `Focus: ${camCaps.focusMode[0]}`;
+        } else {
+          fs.querySelector("span").textContent = "Autofocus: Not reported";
+        }
+      }
+      if (torchBtn) {
+        const hasTorch = !!(camCaps && camCaps.torch);
+        torchBtn.style.opacity = hasTorch ? "1" : "0.55";
+        torchBtn.title = hasTorch ? "Toggle flashlight" : "Flashlight not supported on this device";
+      }
+    } else if (fs) {
+      fs.hidden = false;
+      fs.querySelector("span").textContent = "Autofocus: Not reported";
+    }
+    scanLoop();
+  } catch (e) {
+    const denied = !!(e && (e.name === "NotAllowedError" || e.name === "PermissionDeniedError"));
+    setState("off", denied ? "Permission denied" : "Camera unavailable");
+    camFallback(
+      denied
+        ? "Camera permission was denied. Enable camera access in your iPhone/browser settings, or upload a QR image / try a sample."
+        : "Camera could not be started on this device/browser. Upload a QR image or use a sample code."
+    );
+  }
+}
+function camFallback(msg) {
+  const h = $("#scHint"); if (h) h.textContent = msg;
+  if (!nav.params.sample && !nav.params.noSheet) setTimeout(() => { if (nav.screen === "scanner" && !scanLock && !overlayEl) openSamples(); }, T(700));
+}
+async function switchCamera() {
+  camFacing = camFacing === "environment" ? "user" : "environment";
+  S.settings.cam_facing = camFacing;
+  save();
+  toast(`Switching to ${camFacing === "environment" ? "rear" : "front"} camera…`, "switch-camera");
+  await startCamera();
+}
+const cv = document.createElement("canvas"); const cx = cv.getContext("2d", { willReadFrequently: true });
+function scanLoop() {
+  const v = $("#vid");
+  if (!v || !stream || scanLock) return;
+  if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0 && typeof window.jsQR === "function") {
+    const w = Math.min(640, v.videoWidth);
+    const h = Math.max(1, Math.round(v.videoHeight * (w / v.videoWidth)));
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    cx.drawImage(v, 0, 0, w, h);
+    const code = window.jsQR(cx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: "dontInvert" });
+    if (code && code.data) { onDetected(code.data, { source: "camera" }); return; }
+  }
+  rafId = requestAnimationFrame(scanLoop);
+}
+function stopCamera() {
+  if (rafId) cancelAnimationFrame(rafId);
+  rafId = null;
+  if (stream) {
+    try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    stream = null;
+  }
+  const v = document.getElementById("vid");
+  if (v) {
+    try { v.pause(); } catch (e) {}
+    v.srcObject = null;
+    v.hidden = true;
+  }
+}
+function cleanupScreen() { stopCamera(); stopSiren(); closeOverlay(); }
+async function toggleTorch() {
+  const tr = stream?.getVideoTracks?.()[0];
+  if (!tr || typeof tr.getCapabilities !== "function") {
+    return toast("Flashlight is not supported on this device/browser", "info");
+  }
+  let caps = null;
+  try { caps = tr.getCapabilities(); } catch (e) { caps = null; }
+  if (!caps || !caps.torch || typeof tr.applyConstraints !== "function") {
+    return toast("Flashlight is not supported on this camera (common on iPhone web browsers)", "info");
+  }
+  const on = !tr._torch;
+  try {
+    await tr.applyConstraints({ advanced: [{ torch: on }] });
+    tr._torch = on;
+    $("#torchBtn")?.classList.toggle("active", on);
+    toast(on ? "Flashlight on" : "Flashlight off", "flash");
+  } catch (e) {
+    toast("Flashlight control is not available here", "info");
+  }
+}
+<!-- ... existing code ... -->
